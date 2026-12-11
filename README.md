@@ -255,6 +255,12 @@ ci.github.vuln = {
     privateKeySecret = "AUTOMATION_PRIVATE_KEY";
     repositories = ["platform"];
   };
+  extraInputTokens = [{                          # private inputs of another owner
+    owner = "other-org";
+    clientIdVariable = "OTHER_APP_CLIENT_ID";
+    privateKeySecret = "OTHER_APP_PRIVATE_KEY";
+    repositories = ["private-input"];
+  }];
 };
 ```
 

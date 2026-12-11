@@ -73,6 +73,14 @@
             privateKeySecret = "SCAN_APP_PRIVATE_KEY";
             repositories = ["platform" "other"];
           };
+          extraInputTokens = [
+            {
+              owner = "other-org";
+              clientIdVariable = "OTHER_APP_CLIENT_ID";
+              privateKeySecret = "OTHER_APP_PRIVATE_KEY";
+              repositories = ["private-input"];
+            }
+          ];
         };
         # Exercise the non-default cache here; flake-ci's own generated workflows cover the default.
         ci.github.cache = "hestia";
