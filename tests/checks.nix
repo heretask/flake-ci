@@ -453,7 +453,13 @@ in {
         assert index "Create input App token" scan < index "Install Determinate Nix" scan;
         assert index "Make room for Nix" scan < index "Install Determinate Nix" scan;
         assert (stepNamed "Create input App token" scan)."with".repositories == "platform,other";
-        assert lib.hasPrefix "access-tokens = github.com=\${{ steps.app-token.outputs.token }}\n" scanStep.env.NIX_CONFIG;
+        assert index "Create other-org input App token" scan < index "Install Determinate Nix" scan;
+        assert (stepNamed "Create other-org input App token" scan).id == "app-token-other-org";
+        assert (stepNamed "Create other-org input App token" scan)."with".owner == "other-org";
+        assert (stepNamed "Create other-org input App token" scan)."with".repositories == "private-input";
+        # The other owner's token is scoped to its URLs; the repository owner's token covers the rest.
+        assert lib.hasPrefix "access-tokens = github.com=\${{ steps.app-token.outputs.token }} github.com/other-org=\${{ steps.app-token-other-org.outputs.token }}\n" scanStep.env.NIX_CONFIG;
+        assert (stepNamed "Create other-org input App token" quick.jobs.lockfiles) != {};
         assert lib.hasInfix "accept-flake-config = false" scanStep.env.NIX_CONFIG;
         assert (lib.last full.jobs.staleness.steps)."with".nixpkgs-keys == "nixpkgs,nixpkgs-small";
         # Findings are reported by the failed run, its summary and its artifact; nothing else is written to the forge.
