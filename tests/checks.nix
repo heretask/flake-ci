@@ -635,9 +635,10 @@ in {
         assert !(matrixPR.jobs.build.permissions ? statuses);
         assert !(builtins.elem "Lint PR title" (map (step: step.name or null) github.workflows.nix-check.jobs.eval.steps));
         assert !(github.workflows.nix-check.jobs.eval.permissions ? statuses);
-        # The PR title workflow then runs for a changed title and for forks; other events skip the job.
-        assert titleJob."if" == "github.event.pull_request.head.repo.full_name != github.repository || (github.event.action == 'edited' && github.event.changes.title != null)";
-        assert titleJob.name == "PR title lint";
+        assert github.workflows.pr-title.on.pull_request.types == ["edited"];
+        assert titleJob."if" == "github.event.changes.title != null";
+        assert titleJob.name != "PR title lint";
+        assert !(matrixPR.jobs.fork-title.permissions ? statuses);
         assert titleJob.permissions.statuses == "write";
         assert (builtins.head titleJob.steps).env.REPORT == "\${{ ${sameRepo} }}";
         assert (builtins.head titleJob.steps).env.ENFORCE == "true";

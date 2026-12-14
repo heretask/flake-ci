@@ -68,7 +68,7 @@
   sameRepository = "github.event.pull_request.head.repo.full_name == github.repository";
   # The Nix PR workflow starts on every push to a same-repository pull request, so its first job
   # lints the title there and posts it as the `PR title lint` commit status. The PR title workflow
-  # then only has to run when the title changes, and for forks, whose token cannot post a status.
+  # handles edits. Forks use a read-only job in Nix PR.
   lintTitleInNixPr = cfg.flakeCheck.enable && cfg.flakeCheck.pullRequests.enable;
   hasPathCheck = commits.nonShippedPaths != [];
   minorTypes = builtins.attrNames (lib.filterAttrs (_: type: type.bump == "minor") commits.types);
@@ -292,18 +292,19 @@ in
   {
     pr-title = {
       name = "PR title";
-      on.pull_request.types = [
-        "opened"
-        "edited"
-        "reopened"
-        "synchronize"
-      ];
+      on.pull_request.types =
+        if lintTitleInNixPr
+        then ["edited"]
+        else ["opened" "edited" "reopened" "synchronize"];
       permissions =
         {contents = "read";}
         // lib.optionalAttrs (hasPathCheck && !lintTitleInNixPr) {pull-requests = "read";};
       jobs.lint =
         {
-          name = "PR title lint";
+          name =
+            if lintTitleInNixPr
+            then "\${{ ${sameRepository} && 'Recheck edited PR title' || 'PR title lint' }}"
+            else "PR title lint";
           runs-on = cfg.runner;
           timeout-minutes = 5;
           steps = [
@@ -316,10 +317,8 @@ in
             })
           ];
         }
-        # Skipped on a push to a same-repository pull request: the skipped check satisfies the
-        # required `PR title lint` check, and the Nix PR workflow posts the status of the same name.
         // lib.optionalAttrs lintTitleInNixPr {
-          "if" = "github.event.pull_request.head.repo.full_name != github.repository || (github.event.action == 'edited' && github.event.changes.title != null)";
+          "if" = "github.event.changes.title != null";
           permissions = {
             pull-requests = "read";
             statuses = "write";
@@ -362,6 +361,19 @@ in
       jobs =
         flakeJobs true
         // {
+          fork-title = {
+            name = "\${{ ${sameRepository} && 'Fork title' || 'PR title lint' }}";
+            "if" = "github.event.pull_request.head.repo.full_name != github.repository";
+            runs-on = cfg.runner;
+            timeout-minutes = 5;
+            permissions.pull-requests = "read";
+            steps = [
+              (lintTitle {
+                report = "false";
+                enforce = true;
+              })
+            ];
+          };
           publish =
             {
               name = "Publish Nix result";
