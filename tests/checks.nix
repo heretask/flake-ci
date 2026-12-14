@@ -694,6 +694,10 @@ in {
             esac
           done
           case "$endpoint" in
+            */statuses/*) echo published >> "$TMPDIR/events"; exit "''${POST_EXIT:-0}" ;;
+            */runs/1/jobs) body='{"jobs":[{"steps":[{"name":"Lint PR title","conclusion":"success"}]}]}' ;;
+            */runs/2/jobs) body='{"jobs":[]}' ;;
+            */cancel) echo "$endpoint" >> "$TMPDIR/events"; exit 1 ;;
             */status)
               if [[ -n "''${STATUS_EXIT:-}" && "$STATUS_EXIT" != 0 ]]; then
                 echo "gh: Not Found (HTTP 404)" >&2
@@ -716,6 +720,7 @@ in {
           printf '%s\n' "$body" | ${lib.getExe pkgs.jq} -r "$jq_expr"
         '';
         stubNix = pkgs.writeShellScriptBin "nix" ''
+          if [[ -n "''${PASS:-}" ]]; then exit 0; fi
           echo "NIX_CALLED" >&2
           exit 42
         '';
@@ -777,6 +782,11 @@ in {
           test "$code" -eq 1
           grep -qF "NIX_CALLED" <<< "$output"
           ! grep -qF "HTTP 404" <<< "$output"
+          export PASS=1 RUNS_JSON='{"workflow_runs":[{"id":1},{"id":2}]}'
+          if POST_EXIT=1 ${lib.getExe signoffWithStub} --local; then exit 1; fi
+          test "$(cat "$TMPDIR/events")" = published
+          ${lib.getExe signoffWithStub} --local
+          diff -u <(printf '%s\n' published published 'repos/{owner}/{repo}/actions/runs/1/cancel') "$TMPDIR/events"
 
           touch "$out"
         '';

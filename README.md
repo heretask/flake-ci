@@ -140,6 +140,8 @@ The first job posts the `PR title lint` status before it installs Nix. When you 
 
 `signoff` returns immediately if the tested commit already has a passing `signoff` status. If its Nix PR run is queued or running, the command prints the run URL and exits with status 75. Use `nix run .#signoff -- --local` to run the local suite immediately.
 
+Nix PR checks for a successful `signoff` on the head SHA before installing Nix and before starting matrix jobs. If the lookup fails, CI builds as usual. After publishing a local signoff, `signoff` requests cancellation of matching Nix PR runs that finished the title step. Cancellation requires Actions write access. If GitHub refuses, the local signoff still counts.
+
 PR builds use the local `ci.signoff.skipChecks` exclusions by default. Set `ci.github.flakeCheck.pullRequests.skipChecks` to override the PR suite. Hestia receives the selected check derivations, including their grouping and runner metadata. The workflow on `main` builds the full suite.
 
 ## Release versioning and check caching
