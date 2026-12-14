@@ -68,7 +68,7 @@
   sameRepository = "github.event.pull_request.head.repo.full_name == github.repository";
   # The Nix PR workflow starts on every push to a same-repository pull request, so its first job
   # lints the title there and posts it as the `PR title lint` commit status. The PR title workflow
-  # then only has to run when the title changes, and for forks, whose token cannot post a status.
+  # handles edits. Forks use a read-only job in Nix PR.
   lintTitleInNixPr = cfg.flakeCheck.enable && cfg.flakeCheck.pullRequests.enable;
   hasPathCheck = commits.nonShippedPaths != [];
   minorTypes = builtins.attrNames (lib.filterAttrs (_: type: type.bump == "minor") commits.types);
@@ -132,7 +132,35 @@
       report = "true";
       enforce = false;
     });
-    setupSteps = [checkout] ++ lintPullRequestTitle ++ [reclaimStep steps.installNix cacheStep] ++ lib.optional (!pullRequest) lintCommit;
+    signoff = id: {
+      inherit id;
+      name = "Check for signoff";
+      env = {
+        GH_TOKEN = "\${{ github.token }}";
+        HEAD_SHA = prHead;
+      };
+      run = ''
+        if state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/status" \
+          --jq '.statuses[] | select(.context == "signoff") | .state') && [[ $state == success ]]; then
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
+        fi
+      '';
+    };
+    checkSteps = checks: let
+      work = [reclaimStep steps.installNix cacheStep] ++ lib.optional (!pullRequest) lintCommit ++ checks;
+      guard = step:
+        step
+        // {
+          "if" = "steps.initial.outputs.signed != 'true'" + lib.optionalString (step ? "if") " && (${step."if"})";
+        };
+    in
+      [checkout]
+      ++ lintPullRequestTitle
+      ++ (
+        if pullRequest
+        then [(signoff "initial")] ++ map guard work
+        else work
+      );
   in
     if flakeMatrix
     then {
@@ -141,21 +169,22 @@
           name = "eval";
           runs-on = cfg.flakeCheck.runner;
           timeout-minutes = flakeCheckTimeout;
-          outputs = {
-            matrix = "\${{ steps.matrix.outputs.matrix }}";
-            any-jobs = "\${{ steps.matrix.outputs.any-jobs }}";
-            manifest-version = "\${{ steps.matrix.outputs.manifest-version }}";
-          };
-          steps =
-            setupSteps
-            ++ [evaluateFlake]
+          outputs =
+            {
+              matrix = "\${{ steps.matrix.outputs.matrix }}";
+              any-jobs = "\${{ steps.matrix.outputs.any-jobs }}";
+              manifest-version = "\${{ steps.matrix.outputs.manifest-version }}";
+            }
+            // lib.optionalAttrs pullRequest {signed = "\${{ steps.initial.outputs.signed || steps.beforeBuild.outputs.signed }}";};
+          steps = checkSteps ([evaluateFlake]
             ++ lib.optional checkVersionInvariance versionInvarianceStep
             ++ [
               # One system only: the runner cannot build other systems' checks, and hestia's
               # default runner map would send darwin checks to macOS runners.
               (steps.hestiaMatrix nixRun ".#${checkOutput}.x86_64-linux" cfg.flakeCheck.runner)
             ]
-            ++ lib.optional cfg.flakeCheck.prebuildShared (timedStep flakeCheckTimeout (steps.prebuildShared nixBuild));
+            ++ lib.optional cfg.flakeCheck.prebuildShared (timedStep flakeCheckTimeout (steps.prebuildShared nixBuild))
+            ++ lib.optional pullRequest ((signoff "beforeBuild") // {"if" = "steps.matrix.outputs.any-jobs == 'true'";}));
         }
         // checkJobPermissions pullRequest
         // onlySameRepository;
@@ -163,7 +192,7 @@
         {
           name = "\${{ matrix.name }}";
           needs = "eval";
-          "if" = "needs.eval.outputs.any-jobs == 'true'";
+          "if" = "needs.eval.outputs.any-jobs == 'true'" + lib.optionalString pullRequest " && needs.eval.outputs.signed != 'true'";
           runs-on = "\${{ matrix.os }}";
           strategy = {
             fail-fast = false;
@@ -192,28 +221,27 @@
           name = "flake-check";
           runs-on = cfg.flakeCheck.runner;
           timeout-minutes = flakeCheckTimeout;
-          steps =
-            setupSteps
-            ++ (
-              if filtered
-              then
-                [evaluateFlake]
-                ++ lib.optional checkVersionInvariance versionInvarianceStep
-                ++ [
-                  (timedStep flakeCheckTimeout {
-                    name = "Build PR checks";
-                    run = ''
-                      set -o pipefail
-                      system="$(nix eval --impure --raw --expr builtins.currentSystem)"
-                      nix eval --option accept-flake-config false --raw ".#${checkOutput}.$system" \
-                        --apply 'checks: builtins.concatStringsSep "\n" (map (check: check.drvPath + "^*") (builtins.attrValues checks))' |
-                        ${nixBuild} --no-link --stdin
-                    '';
-                  })
-                ]
-              else lib.optional checkVersionInvariance versionInvarianceStep ++ [(checkFlake flakeCheckTimeout)]
-            );
+          steps = checkSteps (
+            if filtered
+            then
+              [evaluateFlake]
+              ++ lib.optional checkVersionInvariance versionInvarianceStep
+              ++ [
+                (timedStep flakeCheckTimeout {
+                  name = "Build PR checks";
+                  run = ''
+                    set -o pipefail
+                    system="$(nix eval --impure --raw --expr builtins.currentSystem)"
+                    nix eval --option accept-flake-config false --raw ".#${checkOutput}.$system" \
+                      --apply 'checks: builtins.concatStringsSep "\n" (map (check: check.drvPath + "^*") (builtins.attrValues checks))' |
+                      ${nixBuild} --no-link --stdin
+                  '';
+                })
+              ]
+            else lib.optional checkVersionInvariance versionInvarianceStep ++ [(checkFlake flakeCheckTimeout)]
+          );
         }
+        // lib.optionalAttrs pullRequest {outputs.signed = "\${{ steps.initial.outputs.signed }}";}
         // checkJobPermissions pullRequest
         // onlySameRepository;
     };
@@ -292,18 +320,19 @@ in
   {
     pr-title = {
       name = "PR title";
-      on.pull_request.types = [
-        "opened"
-        "edited"
-        "reopened"
-        "synchronize"
-      ];
+      on.pull_request.types =
+        if lintTitleInNixPr
+        then ["edited"]
+        else ["opened" "edited" "reopened" "synchronize"];
       permissions =
         {contents = "read";}
         // lib.optionalAttrs (hasPathCheck && !lintTitleInNixPr) {pull-requests = "read";};
       jobs.lint =
         {
-          name = "PR title lint";
+          name =
+            if lintTitleInNixPr
+            then "\${{ ${sameRepository} && 'Recheck edited PR title' || 'PR title lint' }}"
+            else "PR title lint";
           runs-on = cfg.runner;
           timeout-minutes = 5;
           steps = [
@@ -316,10 +345,8 @@ in
             })
           ];
         }
-        # Skipped on a push to a same-repository pull request: the skipped check satisfies the
-        # required `PR title lint` check, and the Nix PR workflow posts the status of the same name.
         // lib.optionalAttrs lintTitleInNixPr {
-          "if" = "github.event.pull_request.head.repo.full_name != github.repository || (github.event.action == 'edited' && github.event.changes.title != null)";
+          "if" = "github.event.pull_request.head.repo.full_name != github.repository || github.event.changes.title != null";
           permissions = {
             pull-requests = "read";
             statuses = "write";
@@ -362,6 +389,19 @@ in
       jobs =
         flakeJobs true
         // {
+          fork-title = {
+            name = "\${{ ${sameRepository} && 'Fork title' || 'PR title lint' }}";
+            "if" = "github.event.pull_request.head.repo.full_name != github.repository";
+            runs-on = cfg.runner;
+            timeout-minutes = 5;
+            permissions.pull-requests = "read";
+            steps = [
+              (lintTitle {
+                report = "false";
+                enforce = true;
+              })
+            ];
+          };
           publish =
             {
               name = "Publish Nix result";
@@ -389,7 +429,10 @@ in
                 needs = ["eval" "build"];
                 "if" = "!cancelled() && !failure() && needs.eval.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.eval.outputs.any-jobs == 'false'))";
               }
-              else {needs = "flake-check";}
+              else {
+                needs = "flake-check";
+                "if" = "needs.flake-check.outputs.signed != 'true'";
+              }
             );
         };
     };

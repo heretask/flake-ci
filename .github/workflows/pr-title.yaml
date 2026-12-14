@@ -3,9 +3,10 @@
 #   nix run .#write-files
 jobs:
   lint:
-    if: github.event.pull_request.head.repo.full_name != github.repository || (github.event.action
-      == 'edited' && github.event.changes.title != null)
-    name: PR title lint
+    if: github.event.pull_request.head.repo.full_name != github.repository || github.event.changes.title
+      != null
+    name: ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+      'Recheck edited PR title' || 'PR title lint' }}
     permissions:
       pull-requests: read
       statuses: write
@@ -213,9 +214,6 @@ name: PR title
 'on':
   pull_request:
     types:
-    - opened
     - edited
-    - reopened
-    - synchronize
 permissions:
   contents: read

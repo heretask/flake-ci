@@ -190,6 +190,20 @@ in
         exit 1
       fi
 
-      exec ${pkgs.runtimeShell} ${ghSignoff}/gh-signoff create --commit "$tested_commit"
+      ${pkgs.runtimeShell} ${ghSignoff}/gh-signoff create --commit "$tested_commit"
+      ${pkgs.lib.optionalString (check && reusePullRequestChecks) ''
+        # Queued runs will see our signoff after reporting the title themselves.
+        runs=$(gh api --method GET "repos/{owner}/{repo}/actions/workflows/nix-check-pr.yaml/runs" \
+          -f head_sha="$tested_commit" -f event=pull_request -f status=in_progress \
+          --jq '.workflow_runs[] | select(.head_repository.id == .repository.id) | .id') || exit 0
+        for run in $runs; do
+          reported=$(gh api "repos/{owner}/{repo}/actions/runs/$run/jobs" \
+            --jq 'any(.jobs[].steps[]?; .name == "Lint PR title" and .conclusion == "success")') || continue
+          if [[ $reported == true ]]; then
+            gh api --method POST "repos/{owner}/{repo}/actions/runs/$run/cancel" ||
+              echo "Could not cancel Nix PR run $run" >&2
+          fi
+        done
+      ''}
     '';
   }
