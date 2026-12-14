@@ -346,7 +346,7 @@ in
           ];
         }
         // lib.optionalAttrs lintTitleInNixPr {
-          "if" = "github.event.changes.title != null";
+          "if" = "github.event.pull_request.head.repo.full_name != github.repository || github.event.changes.title != null";
           permissions = {
             pull-requests = "read";
             statuses = "write";
