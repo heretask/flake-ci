@@ -496,7 +496,7 @@ in {
         assert prebuild.env.MATRIX == "\${{ steps.matrix.outputs.matrix }}";
         assert prebuild."if" == "steps.matrix.outputs.any-jobs == 'true'";
         assert prebuild.timeout-minutes == github.flakeCheck.timeoutMinutes - 10;
-        assert (lib.last github.workflows.nix-check-pr.jobs.eval.steps).name == prebuild.name;
+        assert builtins.any (step: (step.run or null) == prebuild.run) github.workflows.nix-check-pr.jobs.eval.steps;
         assert (lib.last withoutPrebuild.nix-check.jobs.eval.steps).id == "matrix";
         assert !(nixCheck.jobs ? flake-check);
         assert (stepWith "Mic92/hestia/matrix@" evalJob) != {};
@@ -650,7 +650,23 @@ in {
           PR_TITLE = "\${{ github.event.pull_request.title }}";
         };
         assert publish.env.HEAD_SHA == head;
-          pkgs.runCommandLocal "flake-check-pr" {} "touch $out";
+          pkgs.runCommandLocal "flake-check-pr" {} ''
+            export GITHUB_REPOSITORY=org/repo HEAD_SHA=abc GITHUB_OUTPUT=$TMPDIR/outputs
+            gh() {
+              test "$2" = repos/org/repo/commits/abc/status || return 1
+              echo "$stateReply"
+              return "$code"
+            }
+            probe() {
+              ${(builtins.elemAt matrixPR.jobs.eval.steps 2).run}
+            }
+            stateReply=failure code=0 probe
+            stateReply=success code=1 probe
+            test ! -s "$GITHUB_OUTPUT"
+            stateReply=success code=0 probe
+            grep -qx signed=true "$GITHUB_OUTPUT"
+            touch "$out"
+          '';
 
       # signoff with pullRequests enabled reuses passing status, defers while CI runs, and allows --local.
       signoff-pr = let

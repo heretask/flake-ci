@@ -8,6 +8,8 @@ jobs:
   flake-check:
     if: github.event.pull_request.head.repo.full_name == github.repository
     name: flake-check
+    outputs:
+      signed: ${{ steps.initial.outputs.signed }}
     permissions:
       actions: read
       contents: read
@@ -215,18 +217,32 @@ jobs:
         if [[ $state == failure && ${ENFORCE-} == true ]]; then
           exit 1
         fi
-    - name: Make room for Nix (nothing-but-nix v12)
+    - env:
+        GH_TOKEN: ${{ github.token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      id: initial
+      name: Check for signoff
+      run: |-
+        if state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/status" \
+          --jq '.statuses[] | select(.context == "signoff") | .state') && [[ $state == success ]]; then
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.initial.outputs.signed != 'true'
+      name: Make room for Nix (nothing-but-nix v12)
       uses: wimpysworld/nothing-but-nix@b2574ec1cf1462bee0a34de0fb6ff11ad3c43cb2
       with:
         hatchet-protocol: carve
-    - name: Install Determinate Nix (v23)
+    - if: steps.initial.outputs.signed != 'true'
+      name: Install Determinate Nix (v23)
       uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa
-    - name: Enable hestia cache (v3.1.0)
+    - if: steps.initial.outputs.signed != 'true'
+      name: Enable hestia cache (v3.1.0)
       uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025
       with:
         upstream-cache-filter: 'true'
         version: v3.1.0
-    - name: Check flake
+    - if: steps.initial.outputs.signed != 'true'
+      name: Check flake
       run: nix flake check -L --option accept-flake-config false
       timeout-minutes: 20
     timeout-minutes: 30
@@ -432,6 +448,7 @@ jobs:
         fi
     timeout-minutes: 5
   publish:
+    if: needs.flake-check.outputs.signed != 'true'
     name: Publish Nix result
     needs: flake-check
     permissions:
