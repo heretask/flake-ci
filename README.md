@@ -8,7 +8,7 @@ A [flake-parts](https://flake.parts) module for repository automation, configure
   One `Release` run prepares `main` (the release App pushes the `VERSION`/`CHANGELOG.md` commit itself, so it must be allowed to bypass the rules on `main`), waits for the flake check on that commit unless `skip_ci` is set, then tags and moves the channel. `release stable` needs no RC: it tags any prepared commit, whether or not an RC points at it.
 - **GitHub workflows**: PR-title lint, flake check on `main`, optional macOS check, scheduled flake-input update PRs, and release workflows, rendered into `.github/workflows`.
 - **Nix formatting**: alejandra, statix, and deadnix through [treefmt-nix](https://github.com/numtide/treefmt-nix).
-- **Vulnerability scanning**: `nix run .#vuln -- <target>` scans runtime closures, release directories, and lockfiles with pinned vulnxscan (sbomnix, grype, vulnix), grype, and osv-scanner, and reports what it finds as a summary and as JSON. `ci.github.vuln` generates the workflows that run it on a schedule and on changes. Also available alone as `flakeModules.vuln`. See [Vulnerability scanning](#vulnerability-scanning).
+- **Vulnerability scanning**: `nix run .#vuln -- <target>` scans runtime closures, release directories, and lockfiles with pinned vulnxscan (sbomnix, grype, vulnix), grype, and osv-scanner, and reports what it finds as a summary and as JSON. `ci.github.vuln` generates daily scan workflows. PR and push scans are opt-in. Also available alone as `flakeModules.vuln`. See [Vulnerability scanning](#vulnerability-scanning).
 
 Generated files (workflows, `cog.toml`) are committed and written by [mightyiam/files](https://github.com/mightyiam/files): `nix run .#write-files` regenerates them, and each has a `files:<path>` check that fails when it is stale. A check depends only on its own committed file and what generates it, so a binary cache skips it on commits that touch neither. `checks.workflow-orphans` fails on workflow files that no `ci.github.workflows` entry owns.
 
@@ -79,6 +79,7 @@ Then run `nix run .#write-files` and commit the generated files.
 | `ci.github.hestiaGc.pushTtlDays` | `null` | Days `hestia-gc` keeps a store path after its last push; `null` is hestia's default of 14. See [Hestia cache](#hestia-cache). |
 | `ci.github.darwinCheck` | `false` | Manually dispatched flake check on macOS. |
 | `ci.github.extraNixConfig` | `""` | Extra `nix.conf` lines for the Nix installer, e.g. binary caches. |
+| `ci.github.inputTokens` | `[]` | Read-only GitHub App tokens for private flake inputs in scan and input-update workflows. Each entry has `owner`, `clientIdVariable`, `privateKeySecret`, and `repositories`. `owner` defaults to `null` for the repository's own owner. Each owner may appear once. |
 | `ci.github.inputUpdates.<input>.schedule` | `{}` | Scheduled PR updating one flake input. |
 | `ci.github.inputUpdates.<input>.appToken.{clientIdVariable,privateKeySecret}` | `null` | GitHub App that opens the update PR, so the PR's checks run. Without it the PR is opened with the workflow's token, which starts no workflows. |
 | `ci.github.workflows.<stem>` | presets | Add workflows or override preset fields. |
@@ -96,6 +97,11 @@ Then run `nix run .#write-files` and commit the generated files.
 | `ci.release.notify.prebuildEventType` | `null` | Second `repository_dispatch`, sent when a release is requested, so the receiver can build the commit before the channel moves. |
 | `ci.nixFormat.{enable,paths,excludes}` | off | treefmt Nix formatters and `checks.treefmt` over `paths`. |
 | `ci.vuln.targets.<name>.{closures,dirs,sboms,lockfiles,accepts}` | `{}` | Vulnerability scan targets, per system. See [Vulnerability scanning](#vulnerability-scanning). |
+| `ci.github.vuln.enable` | `false` | Generate a daily full scan of every target and allow manual dispatch. |
+| `ci.github.vuln.schedule` | `"41 5 * * *"` | Full-scan cron schedule in UTC. |
+| `ci.github.vuln.fullScanPaths` | `[]` | Opt into full scans on PRs and pushes to `main` that touch these paths. |
+| `ci.github.vuln.quick.pullRequests` | `false` | Opt into lockfile scans on every PR. |
+| `ci.github.vuln.quick.schedule` | `null` | Opt into scheduled lockfile scans. No lockfile workflow is generated unless this or `quick.pullRequests` is set. |
 
 Every workflow runs Nix with `--option accept-flake-config false`.
 
@@ -244,35 +250,45 @@ The scanners come from flake-ci's own `nixpkgs-vuln` input, not from the `nixpkg
 
 ### Scan workflows
 
-`ci.github.vuln.enable` generates the workflows that run the scan, so every declared target is scanned without listing it again:
+`ci.github.vuln.enable` generates a full scan once a day by default, with manual dispatch available. Every declared target is scanned without listing it again. PR and push scans and the lockfile workflow are opt-in:
 
 ```nix
 ci.github.vuln = {
   enable = true;
-  fullScanPaths = ["flake.lock" "modules/**"];   # default: ["flake.lock"]
-  quick.schedule = "11 */4 * * *";               # default: null
+  fullScanPaths = ["flake.lock" "modules/**"];
+  quick.pullRequests = true;
+  quick.schedule = "11 */4 * * *";
   nixpkgsKeys = ["nixpkgs" "nixpkgs-small"];     # default: ["nixpkgs"]
-  inputToken = {                                 # only for private flake inputs
+};
+
+ci.github.inputTokens = [
+  {
     clientIdVariable = "AUTOMATION_APP_CLIENT_ID";
     privateKeySecret = "AUTOMATION_PRIVATE_KEY";
     repositories = ["platform"];
-  };
-  extraInputTokens = [{                          # private inputs of another owner
+  }
+  {
     owner = "other-org";
     clientIdVariable = "OTHER_APP_CLIENT_ID";
     privateKeySecret = "OTHER_APP_PRIVATE_KEY";
     repositories = ["private-input"];
-  }];
-};
+  }
+];
 ```
 
 | Workflow | Runs | When |
 | --- | --- | --- |
-| `vuln.yaml` | `vuln <target>`, one job per target | `schedule` (daily by default), manual dispatch, and pull requests and pushes to `main` that change a `fullScanPaths` path |
+| `vuln.yaml` | `vuln <target>`, one job per target | once a day by default and manual dispatch; PRs and pushes to `main` only when `fullScanPaths` is set |
 | `vuln.yaml` | flake-checker on `nixpkgsKeys` | the schedule and manual dispatch |
-| `vuln-quick.yaml` | `vuln <target> --quick` for every target in one job | every pull request (`quick.pullRequests`), and `quick.schedule` when set |
+| `vuln-quick.yaml` | `vuln <target> --quick` for every target in one job | PRs when `quick.pullRequests = true`, `quick.schedule` when set, and manual dispatch |
 
-A scan result changes when an advisory is published and when what you ship changes. The schedule covers the first. `fullScanPaths` covers the second: list the paths that decide what a target ships, so a change is scanned when it is made. The grype database is rebuilt about once a day, so a full scan more often than daily finds little; osv.dev lists advisories within the hour, which is what `quick.schedule` is for.
+With the defaults, only `vuln.yaml` is generated. Set `quick.pullRequests` or `quick.schedule` to generate `vuln-quick.yaml`.
+
+A scan result changes when an advisory is published and when what you ship changes. The schedule covers new advisories. Set `fullScanPaths` to scan changes before the next scheduled run. The grype database is rebuilt about once a day, so a full scan more often than daily finds little. osv.dev lists advisories within the hour, which is what `quick.schedule` is for.
+
+`ci.github.inputTokens` supplies private-input tokens to both scan and input-update workflows. Each App needs contents read access to the listed repositories. An entry with `owner = null` uses the repository's owner and supplies Nix's `github.com` token. An explicit owner supplies a token only for that owner's `github.com/<owner>/` URLs. Owner names must be unique, ignoring case, and only one entry may use `null`. Fork PRs get no secrets, so scans that need these tokens fail.
+
+The read-only input tokens are separate from `ci.github.inputUpdates.<input>.appToken`, which opens the update PR with write access.
 
 A blocking finding or an incomplete scan fails the run, scheduled or not. Each scan job shows the summary on the run page and uploads `findings.json` as an artifact, `vuln-<target>` or `vuln-quick`; the workflows write nothing else to the forge. The workflow's matrix holds the target names of `ci.github.vuln.system` (`x86_64-linux`), so adding a target changes the workflow file: run `nix run .#write-files`. `runner`, `timeoutMinutes` (60) and `nothingButNix` size the full-scan jobs, which use `ci.github.cache`.
 

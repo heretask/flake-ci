@@ -141,6 +141,48 @@ in {
       description = "Extra nix.conf lines for the Nix installer in every workflow, e.g. binary caches.";
     };
 
+    inputTokens = mkOption {
+      default = [];
+      description = ''
+        Read-only GitHub App tokens for private flake inputs in scan and input-update workflows.
+        Each owner may appear once, including `null` for the repository's own owner.
+        Pull requests from forks get no secrets, so scans that need these tokens fail.
+      '';
+      apply = tokens: let
+        owners = map (token:
+          if token.owner == null
+          then null
+          else lib.toLower token.owner)
+        tokens;
+      in
+        lib.throwIf (builtins.length owners != builtins.length (lib.unique owners))
+        "ci.github.inputTokens must have at most one entry per owner, including owner = null"
+        tokens;
+      type = types.listOf (types.submodule {
+        options = {
+          owner = mkOption {
+            type = types.nullOr (types.strMatching "[A-Za-z0-9-]+");
+            default = null;
+            example = "other-org";
+            description = "Organisation or user that owns the repositories. Null uses the repository's own owner.";
+          };
+          clientIdVariable = mkOption {
+            type = types.str;
+            description = "Repository variable with the App client ID.";
+          };
+          privateKeySecret = mkOption {
+            type = types.str;
+            description = "Repository secret with the App private key.";
+          };
+          repositories = mkOption {
+            type = types.listOf types.str;
+            example = ["platform"];
+            description = "Repositories of this owner the token can read.";
+          };
+        };
+      });
+    };
+
     inputUpdates = mkOption {
       description = "Flake inputs refreshed by a scheduled update PR.";
       default = {};

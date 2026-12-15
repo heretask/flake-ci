@@ -65,23 +65,24 @@
           schedule = "7 6 * * *";
           fullScanPaths = ["flake.lock" "modules/**"];
           quick.schedule = "11 */4 * * *";
+          quick.pullRequests = true;
           nixpkgsKeys = ["nixpkgs" "nixpkgs-small"];
           timeoutMinutes = 90;
           nothingButNix = true;
-          inputToken = {
+        };
+        ci.github.inputTokens = [
+          {
             clientIdVariable = "SCAN_APP_CLIENT_ID";
             privateKeySecret = "SCAN_APP_PRIVATE_KEY";
             repositories = ["platform" "other"];
-          };
-          extraInputTokens = [
-            {
-              owner = "other-org";
-              clientIdVariable = "OTHER_APP_CLIENT_ID";
-              privateKeySecret = "OTHER_APP_PRIVATE_KEY";
-              repositories = ["private-input"];
-            }
-          ];
-        };
+          }
+          {
+            owner = "other-org";
+            clientIdVariable = "OTHER_APP_CLIENT_ID";
+            privateKeySecret = "OTHER_APP_PRIVATE_KEY";
+            repositories = ["private-input"];
+          }
+        ];
         # Exercise the non-default cache here; flake-ci's own generated workflows cover the default.
         ci.github.cache = "hestia";
         ci.github.hestiaGc.pushTtlDays = 3;
@@ -105,6 +106,34 @@
         systems = [system];
         imports = [ciModule];
       };
+    defaultVulnConsumer =
+      inputs.flake-parts.lib.mkFlake {
+        inputs = inputs // {self = inputs.self // {outPath = ./fixture;};};
+      } ({config, ...}: {
+        systems = [system];
+        imports = [ciModule];
+        ci.github.vuln.enable = true;
+        perSystem = {pkgs, ...}: {
+          ci.vuln.targets.api.lockfiles = ["/src/api/mix.lock"];
+          checks.vuln-defaults = assert builtins.attrNames config.ci.github.workflows.vuln.on == ["schedule" "workflow_dispatch"];
+          assert !(config.ci.github.workflows ? vuln-quick);
+            pkgs.runCommandLocal "vuln-defaults" {} "touch $out";
+        };
+      });
+    tokenOwners = owners:
+      (inputs.flake-parts.lib.mkFlake {inherit inputs;} ({config, ...}: {
+        systems = [];
+        imports = [ciModule];
+        ci.github.inputTokens =
+          map (owner: {
+            inherit owner;
+            clientIdVariable = "APP_CLIENT_ID";
+            privateKeySecret = "APP_PRIVATE_KEY";
+            repositories = ["input"];
+          })
+          owners;
+        flake.owners = map (token: token.owner) config.ci.github.inputTokens;
+      })).owners;
     unfilteredPrConsumer =
       inputs.flake-parts.lib.mkFlake {
         inputs = inputs // {self = inputs.self // {outPath = ./fixture;};};
@@ -128,8 +157,13 @@
       assert prChecks.workflow-orphans.meta.hestia.group == "light";
       assert !(plainConsumer ? prChecks);
       assert !(unfilteredPrConsumer ? prChecks);
+      assert tokenOwners [null "other-org"] == [null "other-org"];
+      assert !(builtins.tryEval (builtins.deepSeq (tokenOwners [null null]) true)).success;
+      assert !(builtins.tryEval (builtins.deepSeq (tokenOwners ["other-org" "other-org"]) true)).success;
+      assert !(builtins.tryEval (builtins.deepSeq (tokenOwners ["other-org" "Other-Org"]) true)).success;
         lib.mapAttrs' (name: lib.nameValuePair "fixture-${name}") (
           lib.getAttrs ["commitlint" "pr-title-guardrails" "release-lifecycle" "release-version" "workflow-behavior" "actionlint" "workflow-orphans" "flake-check-job" "flake-check-disabled" "matrix-job" "prebuild-shared" "flake-check-pr" "signoff-pr" "flake-ci-groups" "hestia-cache" "input-update-token" "vuln-workflow"] allChecks
-        );
+        )
+        // {fixture-vuln-defaults = defaultVulnConsumer.checks.${system}.vuln-defaults;};
   };
 }
