@@ -453,12 +453,15 @@ in {
         assert index "Create input App token" scan < index "Install Determinate Nix" scan;
         assert index "Make room for Nix" scan < index "Install Determinate Nix" scan;
         assert (stepNamed "Create input App token" scan)."with".repositories == "platform,other";
+        assert (stepNamed "Create input App token" scan).id == "input-token";
+        assert (stepNamed "Create input App token" scan)."with".owner == "\${{ github.repository_owner }}";
+        assert (stepNamed "Create input App token" scan)."with".permission-contents == "read";
         assert index "Create other-org input App token" scan < index "Install Determinate Nix" scan;
-        assert (stepNamed "Create other-org input App token" scan).id == "app-token-other-org";
+        assert (stepNamed "Create other-org input App token" scan).id == "input-token-other-org";
         assert (stepNamed "Create other-org input App token" scan)."with".owner == "other-org";
         assert (stepNamed "Create other-org input App token" scan)."with".repositories == "private-input";
         # The other owner's token is scoped to its URLs; the repository owner's token covers the rest.
-        assert lib.hasPrefix "access-tokens = github.com=\${{ steps.app-token.outputs.token }} github.com/other-org=\${{ steps.app-token-other-org.outputs.token }}\n" scanStep.env.NIX_CONFIG;
+        assert lib.hasPrefix "access-tokens = github.com=\${{ steps.input-token.outputs.token }} github.com/other-org=\${{ steps.input-token-other-org.outputs.token }}\n" scanStep.env.NIX_CONFIG;
         assert (stepNamed "Create other-org input App token" quick.jobs.lockfiles) != {};
         assert lib.hasInfix "accept-flake-config = false" scanStep.env.NIX_CONFIG;
         assert (lib.last full.jobs.staleness.steps)."with".nixpkgs-keys == "nixpkgs,nixpkgs-small";
@@ -795,9 +798,40 @@ in {
       input-update-token = let
         job = stem: github.workflows.${stem}.jobs.update;
         update = stem: lib.last (job stem).steps;
+        tokenSteps = stem: lib.filter (step: lib.hasPrefix "input-token" (step.id or "")) (job stem).steps;
+        noTokens = import ../modules/github/workflows.nix {
+          cfg = github // {inputTokens = [];};
+          inherit commits lib;
+        };
       in
         assert (builtins.head (job "update-app-input").steps).id == "app-token";
         assert (update "update-app-input")."with".token == "\${{ steps.app-token.outputs.token }}";
+        assert map (step: step.id or null) (lib.take 3 (job "update-app-input").steps) == ["app-token" "input-token" "input-token-other-org"];
+        assert map (step: step."with") (tokenSteps "update-app-input")
+        == [
+          {
+            client-id = "\${{ vars.SCAN_APP_CLIENT_ID }}";
+            private-key = "\${{ secrets.SCAN_APP_PRIVATE_KEY }}";
+            owner = "\${{ github.repository_owner }}";
+            repositories = "platform,other";
+            permission-contents = "read";
+          }
+          {
+            client-id = "\${{ vars.OTHER_APP_CLIENT_ID }}";
+            private-key = "\${{ secrets.OTHER_APP_PRIVATE_KEY }}";
+            owner = "other-org";
+            repositories = "private-input";
+            permission-contents = "read";
+          }
+        ];
+        assert (update "update-app-input").env.NIX_CONFIG == "access-tokens = github.com=\${{ steps.input-token.outputs.token }} github.com/other-org=\${{ steps.input-token-other-org.outputs.token }}\n";
+        assert (update "update-app-input")."with".nix-options == "--option accept-flake-config false";
+        assert (update "update-plain-input").env == (update "update-app-input").env;
+        assert tokenSteps "update-plain-input" == tokenSteps "update-app-input";
+        assert !(lib.last noTokens.update-app-input.jobs.update.steps ? env);
+        assert !(lib.last noTokens.update-plain-input.jobs.update.steps ? env);
+        assert map (step: step.id or null) noTokens.update-app-input.jobs.update.steps == ["app-token" null null null];
+        assert map (step: step.id or null) noTokens.update-plain-input.jobs.update.steps == [null null null];
         assert !(lib.hasInfix "Approve workflow runs" (update "update-app-input")."with".pr-body);
         assert github.workflows.update-app-input.permissions == {contents = "read";};
         assert !((update "update-plain-input")."with" ? token);

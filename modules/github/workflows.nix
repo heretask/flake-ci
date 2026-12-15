@@ -5,7 +5,7 @@
   lib,
   checkVersionInvariance ? false,
 }: let
-  steps = import ./steps.nix {inherit (cfg) extraNixConfig;};
+  steps = import ./steps.nix {inherit (cfg) extraNixConfig inputTokens;};
   inherit (steps) flakeCheck flakeCheckNoBuild nixBuild nixRun;
   hestiaCache = cfg.cache == "hestia";
   gcEnv = {
@@ -278,6 +278,7 @@
           permission-contents = "write";
           permission-pull-requests = "write";
         })
+        ++ steps.inputTokens
         ++ [
           (steps.checkout
             // {
@@ -288,31 +289,34 @@
               };
             })
           steps.installNix
-          {
-            name = "Update ${input} (v29)";
-            uses = steps.updateFlakeLock;
-            "with" =
-              {
-                inputs = input;
-                nix-options = "--option accept-flake-config false";
-                base = "main";
-                branch = "automation/${input}";
-                commit-msg = title;
-                pr-title = title;
-                pr-body = ''
-                  Updates only the `${input}` flake input.
+          ({
+              name = "Update ${input} (v29)";
+              uses = steps.updateFlakeLock;
+              "with" =
+                {
+                  inputs = input;
+                  nix-options = "--option accept-flake-config false";
+                  base = "main";
+                  branch = "automation/${input}";
+                  commit-msg = title;
+                  pr-title = title;
+                  pr-body = ''
+                    Updates only the `${input}` flake input.
 
-                  This PR is refreshed automatically. Make fixes in a separate PR to `main`.
+                    This PR is refreshed automatically. Make fixes in a separate PR to `main`.
 
-                  ${
-                    if appToken == null
-                    then "Approve workflow runs when prompted, then run the normal checks and merge manually."
-                    else "Merge manually once the checks pass."
-                  }
-                '';
-              }
-              // lib.optionalAttrs (appToken != null) {token = "\${{ steps.app-token.outputs.token }}";};
-          }
+                    ${
+                      if appToken == null
+                      then "Approve workflow runs when prompted, then run the normal checks and merge manually."
+                      else "Merge manually once the checks pass."
+                    }
+                  '';
+                }
+                // lib.optionalAttrs (appToken != null) {token = "\${{ steps.app-token.outputs.token }}";};
+            }
+            // lib.optionalAttrs (cfg.inputTokens != []) {
+              env.NIX_CONFIG = steps.inputNixConfig;
+            })
         ];
     };
   };

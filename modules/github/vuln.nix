@@ -7,7 +7,7 @@
   inherit (lib) mkOption types;
   github = config.ci.github;
   cfg = github.vuln;
-  steps = import ./steps.nix {inherit (github) extraNixConfig;};
+  steps = import ./steps.nix {inherit (github) extraNixConfig inputTokens;};
 
   # Only the names: reading a target's contents would tie the committed workflow to the inputs it
   # is built from, and a lock-only change would then make the workflow file stale.
@@ -15,40 +15,8 @@
 
   hestiaCache = github.cache == "hestia";
   checkout = steps.checkout // {"with".persist-credentials = false;};
-  appOptions = {
-    clientIdVariable = mkOption {
-      type = types.str;
-      description = "Repository variable with the App client ID.";
-    };
-    privateKeySecret = mkOption {
-      type = types.str;
-      description = "Repository secret with the App private key.";
-    };
-    repositories = mkOption {
-      type = types.listOf types.str;
-      example = ["platform"];
-      description = "Repositories of this owner the token can read.";
-    };
-  };
-  tokenStep = name: id: app: owner:
-    steps.appToken name {inherit (app) clientIdVariable privateKeySecret;} {
-      inherit owner;
-      repositories = lib.concatStringsSep "," app.repositories;
-      permission-contents = "read";
-    }
-    // {inherit id;};
-  extraTokenId = extra: "app-token-${extra.owner}";
-  tokenSteps =
-    lib.optional (cfg.inputToken != null) (tokenStep "input" "app-token" cfg.inputToken "\${{ github.repository_owner }}")
-    ++ map (extra: tokenStep "${extra.owner} input" (extraTokenId extra) extra extra.owner) cfg.extraInputTokens;
-  # Nix prefers a github.com/<owner> token over the github.com one for that owner's URLs.
-  accessTokens =
-    lib.optional (cfg.inputToken != null) "github.com=\${{ steps.app-token.outputs.token }}"
-    ++ map (extra: "github.com/${extra.owner}=\${{ steps.${extraTokenId extra}.outputs.token }}") cfg.extraInputTokens;
   # vuln runs nix itself, so the settings go in the environment, not on one command line.
-  scanEnv.NIX_CONFIG =
-    lib.optionalString (accessTokens != []) "access-tokens = ${lib.concatStringsSep " " accessTokens}\n"
-    + "accept-flake-config = false\n";
+  scanEnv.NIX_CONFIG = steps.inputNixConfig + "accept-flake-config = false\n";
   # scan <out> <vuln argument>...: one scan, its summary on the run page, its exit code in `status`.
   scanFunction = ''
     scan() {
@@ -104,7 +72,7 @@
           permissions = {contents = "read";} // lib.optionalAttrs hestiaCache {actions = "read";};
           steps =
             [checkout]
-            ++ tokenSteps
+            ++ steps.inputTokens
             ++ lib.optional cfg.nothingButNix steps.nothingButNix
             ++ [
               steps.installNix
@@ -171,7 +139,7 @@
         permissions.contents = "read";
         steps =
           [checkout]
-          ++ tokenSteps
+          ++ steps.inputTokens
           ++ [
             steps.installNix
             {
@@ -214,19 +182,18 @@ in {
 
     fullScanPaths = mkOption {
       type = types.listOf types.str;
-      default = ["flake.lock"];
+      default = [];
       example = ["flake.lock" "modules/**"];
       description = ''
-        Paths that change what a target ships. A pull request or a push to `main` that touches one
-        runs the full scan, so a change is scanned when it is made instead of at the next schedule.
-        `[]` leaves the full scan to the schedule.
+        Opt into full scans on pull requests and pushes to `main` that touch these paths.
+        The default `[]` leaves automatic full scans to the schedule only.
       '';
     };
 
     quick.pullRequests = mkOption {
       type = types.bool;
-      default = true;
-      description = "Run `vuln <target> --quick` for every target on each pull request. It builds nothing.";
+      default = false;
+      description = "Opt into `vuln <target> --quick` for every target on each pull request. It builds nothing.";
     };
 
     quick.schedule = mkOption {
@@ -267,34 +234,6 @@ in {
       wimpysworld/nothing-but-nix before the full scan, for targets whose closure does not fit the
       runner's free disk
     '';
-
-    inputToken = mkOption {
-      default = null;
-      description = ''
-        GitHub App whose token lets Nix fetch private flake inputs during a scan. The App needs
-        contents read on the repositories. Pull requests from forks get no secrets, so their scans fail.
-      '';
-      type = types.nullOr (types.submodule {options = appOptions;});
-    };
-
-    extraInputTokens = mkOption {
-      default = [];
-      description = ''
-        GitHub Apps for private flake inputs of other owners than the repository's own, one per
-        owner. Nix uses each token only for that owner's `github.com/<owner>/` URLs.
-      '';
-      type = types.listOf (types.submodule {
-        options =
-          appOptions
-          // {
-            owner = mkOption {
-              type = types.strMatching "[A-Za-z0-9-]+";
-              example = "other-org";
-              description = "Organisation or user that owns the repositories.";
-            };
-          };
-      });
-    };
   };
 
   config = lib.mkIf (github.enable && cfg.enable) {
