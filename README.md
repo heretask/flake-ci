@@ -68,6 +68,7 @@ Then run `nix run .#write-files` and commit the generated files.
 | `ci.github.runner` | `"ubuntu-24.04"` | Linux runner. |
 | `ci.github.flakeCheck.enable` | `true` | `false` drops the `nix-check` workflow, for a repository that checks its flake in its own workflow. The Release workflow needs it. |
 | `ci.github.flakeCheck.pullRequests.enable` | `false` | Run Nix on same-repository PR heads and publish `signoff` on success. Requires `flakeCheck.enable`. |
+| `ci.github.flakeCheck.pullRequests.skipDrafts` | `true` | Skip Nix and title checks on drafts, including standalone title lint. Set `false` to check drafts too. |
 | `ci.github.flakeCheck.pullRequests.skipChecks` | `ci.signoff.skipChecks` | Names of flake checks to omit from PR builds. Use `[]` for the full suite. |
 | `ci.github.flakeCheck.runner` | `ci.github.runner` | Runner for the flake-check job, e.g. a larger runner. |
 | `ci.github.flakeCheck.timeoutMinutes` | `30` | Timeout in minutes for the flake-check job. |
@@ -139,6 +140,8 @@ Each build job builds whatever its check needs that no cache has. When several c
 ## Run Nix on pull requests
 
 Set `ci.github.flakeCheck.pullRequests.enable = true;` and run `nix run .#write-files`. Require the `PR title lint` check and the bare `signoff` commit status from any source in your branch ruleset.
+
+By default, draft PRs skip Nix and title checks. Mark a draft ready for review to run checks without another push. Converting a PR back to draft cancels its in-progress Nix run.
 
 Nix PR checks start on open, reopen, and push for same-repository PRs, including upper layers of a stack. A push cancels the older run for that PR. Each run checks out the exact PR head and posts `signoff` on that commit after its checks pass. A new head needs its own result.
 

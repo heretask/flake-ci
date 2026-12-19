@@ -6,7 +6,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
 jobs:
   flake-check:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name
+      == github.repository
     name: flake-check
     outputs:
       signed: ${{ steps.initial.outputs.signed }}
@@ -247,7 +248,8 @@ jobs:
       timeout-minutes: 20
     timeout-minutes: 30
   fork-title:
-    if: github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name
+      != github.repository
     name: ${{ github.event.pull_request.head.repo.full_name == github.repository &&
       'Fork title' || 'PR title lint' }}
     permissions:
@@ -466,6 +468,12 @@ jobs:
     timeout-minutes: 5
 name: Nix PR
 'on':
-  pull_request: {}
+  pull_request:
+    types:
+    - opened
+    - reopened
+    - synchronize
+    - ready_for_review
+    - converted_to_draft
 permissions:
   contents: read
