@@ -34,6 +34,11 @@ in {
         Requires `flakeCheck.enable`.
       '';
 
+      skipDrafts = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Skip Nix and PR title checks on drafts until they are ready for review, including standalone title checks.";
+      };
       skipChecks = mkOption {
         type = types.listOf types.str;
         default = config.ci.signoff.skipChecks;

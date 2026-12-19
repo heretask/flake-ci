@@ -591,26 +591,47 @@ in {
         unfilteredPlainPR = unfiltered false;
         titleStep = builtins.elemAt matrixPR.jobs.eval.steps 1;
         titleJob = github.workflows.pr-title.jobs.lint;
-        standaloneTitleJob =
-          (import ../modules/github/workflows.nix {
-            cfg = github // {flakeCheck = github.flakeCheck // {pullRequests = github.flakeCheck.pullRequests // {enable = false;};};};
+        workflowsFor = overrides:
+          import ../modules/github/workflows.nix {
+            cfg = github // {flakeCheck = github.flakeCheck // {pullRequests = github.flakeCheck.pullRequests // overrides;};};
             commits = commits // {nonShippedPaths = [];};
             inherit lib;
-          }).pr-title.jobs.lint;
+          };
+        standalone = (workflowsFor {enable = false;}).pr-title;
+        standaloneTitleJob = standalone.jobs.lint;
+        drafts = workflowsFor {skipDrafts = false;};
+        standaloneDrafts =
+          (workflowsFor {
+            enable = false;
+            skipDrafts = false;
+          }).pr-title;
+        events = ["opened" "reopened" "synchronize"];
+        transitions = ["ready_for_review" "converted_to_draft"];
+        ready = "github.event.pull_request.draft == false";
+        fork = "github.event.pull_request.head.repo.full_name != github.repository";
+        edit = "(${fork} || github.event.changes.title != null)";
         head = "\${{ github.event.pull_request.head.sha }}";
         sameRepo = "github.event.pull_request.head.repo.full_name == github.repository";
         matrixPublish = matrixPR.jobs.publish;
         publish = builtins.head matrixPublish.steps;
         matrixStep = job: lib.findFirst (step: (step.id or null) == "matrix") {} job.steps;
       in
-        assert matrixPR.on.pull_request == {};
+        assert matrixPR.on.pull_request.types == events ++ transitions;
+        assert plainPR.on.pull_request.types == events ++ transitions;
+        assert drafts.nix-check-pr.on.pull_request.types == events;
+        assert drafts.nix-check-pr.jobs.eval."if" == sameRepo;
+        assert drafts.nix-check-pr.jobs.fork-title."if" == fork;
+        assert drafts.pr-title.jobs.lint."if" == edit;
+        assert standaloneDrafts.on.pull_request.types == events ++ ["edited"];
+        assert !(standaloneDrafts.jobs.lint ? "if");
         assert matrixPR.concurrency
         == {
           group = "\${{ github.workflow }}-\${{ github.event.pull_request.number }}";
           cancel-in-progress = true;
         };
-        assert matrixPR.jobs.eval."if" == sameRepo;
-        assert plainPR.jobs.flake-check."if" == sameRepo;
+        assert matrixPR.jobs.eval."if" == "${ready} && ${sameRepo}";
+        assert plainPR.jobs.flake-check."if" == "${ready} && ${sameRepo}";
+        assert matrixPR.jobs.fork-title."if" == "${ready} && ${fork}";
         assert (builtins.head matrixPR.jobs.eval.steps)."with".ref == head;
         assert (builtins.head plainPR.jobs.flake-check.steps)."with".ref == head;
         assert (matrixStep github.workflows.nix-check.jobs.eval)."with".flake == ".#checks.x86_64-linux";
@@ -639,14 +660,14 @@ in {
         assert !(builtins.elem "Lint PR title" (map (step: step.name or null) github.workflows.nix-check.jobs.eval.steps));
         assert !(github.workflows.nix-check.jobs.eval.permissions ? statuses);
         assert github.workflows.pr-title.on.pull_request.types == ["edited"];
-        assert titleJob."if" == "github.event.pull_request.head.repo.full_name != github.repository || github.event.changes.title != null";
+        assert titleJob."if" == "${ready} && ${edit}";
         assert titleJob.name != "PR title lint";
         assert !(matrixPR.jobs.fork-title.permissions ? statuses);
         assert titleJob.permissions.statuses == "write";
         assert (builtins.head titleJob.steps).env.REPORT == "\${{ ${sameRepo} }}";
         assert (builtins.head titleJob.steps).env.ENFORCE == "true";
-        # Without Nix PR checks it lints every event itself and posts nothing.
-        assert !(standaloneTitleJob ? "if") && !(standaloneTitleJob ? permissions);
+        assert standalone.on.pull_request.types == events ++ transitions ++ ["edited"];
+        assert standaloneTitleJob."if" == ready && !(standaloneTitleJob ? permissions);
         assert (builtins.head standaloneTitleJob.steps).env
         == {
           ENFORCE = "true";

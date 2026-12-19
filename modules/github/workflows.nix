@@ -66,7 +66,12 @@
 
   prHead = "\${{ github.event.pull_request.head.sha }}";
   sameRepository = "github.event.pull_request.head.repo.full_name == github.repository";
-  # The Nix PR workflow starts on every push to a same-repository pull request, so its first job
+  fork = "github.event.pull_request.head.repo.full_name != github.repository";
+  inherit (cfg.flakeCheck.pullRequests) skipDrafts;
+  prEvents = ["opened" "reopened" "synchronize"] ++ lib.optionals skipDrafts ["ready_for_review" "converted_to_draft"];
+  ready = "github.event.pull_request.draft == false";
+  whenReady = condition: lib.optionalString skipDrafts "${ready} && " + condition;
+  # For same-repository pull requests, the first Nix PR job
   # lints the title there and posts it as the `PR title lint` commit status. The PR title workflow
   # handles edits. Forks use a read-only job in Nix PR.
   lintTitleInNixPr = cfg.flakeCheck.enable && cfg.flakeCheck.pullRequests.enable;
@@ -126,7 +131,7 @@
           };
         }
       else steps.checkout;
-    onlySameRepository = lib.optionalAttrs pullRequest {"if" = sameRepository;};
+    onlySameRepository = lib.optionalAttrs pullRequest {"if" = whenReady sameRepository;};
     # Early, so an invalid title is reported within seconds. An invalid title does not fail the job.
     lintPullRequestTitle = lib.optional pullRequest (lintTitle {
       report = "true";
@@ -327,7 +332,7 @@ in
       on.pull_request.types =
         if lintTitleInNixPr
         then ["edited"]
-        else ["opened" "edited" "reopened" "synchronize"];
+        else prEvents ++ ["edited"];
       permissions =
         {contents = "read";}
         // lib.optionalAttrs (hasPathCheck && !lintTitleInNixPr) {pull-requests = "read";};
@@ -349,8 +354,9 @@ in
             })
           ];
         }
+        // lib.optionalAttrs (!lintTitleInNixPr && skipDrafts) {"if" = ready;}
         // lib.optionalAttrs lintTitleInNixPr {
-          "if" = "github.event.pull_request.head.repo.full_name != github.repository || github.event.changes.title != null";
+          "if" = whenReady "(${fork} || github.event.changes.title != null)";
           permissions = {
             pull-requests = "read";
             statuses = "write";
@@ -384,7 +390,7 @@ in
   // lib.optionalAttrs (cfg.flakeCheck.enable && cfg.flakeCheck.pullRequests.enable) {
     nix-check-pr = {
       name = "Nix PR";
-      on.pull_request = {};
+      on.pull_request.types = prEvents;
       permissions.contents = "read";
       concurrency = {
         group = "\${{ github.workflow }}-\${{ github.event.pull_request.number }}";
@@ -395,7 +401,7 @@ in
         // {
           fork-title = {
             name = "\${{ ${sameRepository} && 'Fork title' || 'PR title lint' }}";
-            "if" = "github.event.pull_request.head.repo.full_name != github.repository";
+            "if" = whenReady fork;
             runs-on = cfg.runner;
             timeout-minutes = 5;
             permissions.pull-requests = "read";
